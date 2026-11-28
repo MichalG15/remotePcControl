@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0e11">
+<title>Desk Hub · Remote PC</title>
+<!-- Installable as an app (PWA): manifest, icons and sw.js sit next to this file. -->
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Remote PC">
+<!-- MQTT.js 5.10.1 (MIT, mqtt.LICENSE.md), kept here rather than loaded from a CDN:
+     nothing from another site runs on the page that sees your key and PIN. -->
+<script src="mqtt.min.js"></script>
+<style>
+  :root {
+    --bg: #0d0e11; --card: #16181d; --hi: #262a32; --border: #262a32; --text: #f3f4f6;
+    --muted: #9aa0aa; --dim: #6b717c; --accent: #ffb224; --on-accent: #16181d;
+    --good: #3dd68c; --bad: #ff6b6b; --blue: #6cb4ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.4 Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 520px; margin: 0 auto; padding: 20px 16px calc(32px + env(safe-area-inset-bottom)); }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+  h1 { font-size: 24px; font-weight: 600; margin: 0; }
+  .caption { font-size: 12px; letter-spacing: .12em; color: var(--muted); text-transform: uppercase; margin: 0 0 10px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 16px; margin-bottom: 14px; }
+  .status { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .chip { display: flex; align-items: center; gap: 8px; background: var(--bg); border-radius: 12px; padding: 10px 12px; font-size: 14px; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: none; }
+  .dot.good { background: var(--good); } .dot.bad { background: var(--bad); } .dot.warn { background: var(--accent); }
+  .chip b { color: var(--text); font-weight: 500; }
+  button { font: inherit; border: 0; border-radius: 14px; padding: 14px 16px; cursor: pointer; color: var(--text); background: var(--hi); }
+  button:active { filter: brightness(.85); }
+  button:disabled { opacity: .45; cursor: default; }
+  .primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+  .row { display: flex; gap: 10px; }
+  .row > * { flex: 1; }
+  .big { width: 100%; padding: 18px; font-size: 18px; display: flex; align-items: center; justify-content: center; gap: 10px; }
+  label { display: block; font-size: 14px; color: var(--muted); margin: 10px 0 6px; }
+  input[type=text], input[type=password], input[type=number] {
+    width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--hi);
+    border-radius: 12px; padding: 12px; outline: none; }
+  input:focus { border-color: var(--accent); }
+  .pin { font-size: 24px; letter-spacing: .3em; text-align: center; }
+  .check { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; margin-top: 10px; }
+  .log { display: flex; align-items: center; gap: 12px; }
+  .badge { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: var(--hi); flex: none; }
+  .badge svg { width: 24px; height: 24px; fill: currentColor; }
+  .badge.run { background: var(--accent); color: var(--on-accent); }
+  .badge.ok { background: var(--good); color: var(--on-accent); }
+  .badge.err { background: var(--bad); color: var(--on-accent); }
+  .log .t { font-weight: 500; } .log .s { color: var(--muted); font-size: 14px; }
+  details summary { cursor: pointer; color: var(--muted); list-style: none; }
+  details summary::-webkit-details-marker { display: none; }
+  .hint { color: var(--dim); font-size: 13px; margin-top: 8px; }
+  .mono { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Remote PC</h1>
+    <span class="chip"><span id="dotBroker" class="dot"></span><span id="txtBroker">Odpojené</span></span>
+  </header>
+
+  <section class="card">
+    <p class="caption">Stav</p>
+    <div class="status">
+      <div class="chip"><span id="dotHub" class="dot"></span>Desk Hub&nbsp;<b id="txtHub">?</b></div>
+      <div class="chip"><span id="dotPc" class="dot"></span>PC&nbsp;<b id="txtPc">?</b></div>
+      <div class="chip"><span id="dotRx" class="dot"></span>Prijímač&nbsp;<b id="txtRx">?</b></div>
+      <div class="chip"><span id="dotKbd" class="dot"></span>Klávesnica&nbsp;<b id="txtKbd">?</b></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <p class="caption">Zapnúť a odomknúť</p>
+    <label for="pin">PIN (neukladá sa)</label>
+    <input id="pin" class="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="32" placeholder="••••">
+    <div class="row" style="margin-top:12px">
+      <button id="btnPowerPin" class="primary big" disabled>
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M13 3h-2v10h2V3zm4.83 2.17-1.42 1.42A6.92 6.92 0 0 1 19 12c0 3.87-3.13 7-7 7A6.995 6.995 0 0 1 7.58 6.58L6.17 5.17A8.932 8.932 0 0 0 3 12a9 9 0 0 0 18 0c0-2.74-1.23-5.18-3.17-6.83z"/></svg>
+        Zapni PC + PIN
+      </button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button id="btnPin" disabled>Napíš PIN</button>
+      <button id="btnPower" disabled>Len zapni</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button id="btnCancel" disabled>Zruš čakanie</button>
+    </div>
+    <label class="check"><input id="enter" type="checkbox" checked> Stlačiť Enter po PINe</label>
+    <label for="delay">Čakanie na Windows (s)</label>
+    <input id="delay" type="number" min="5" max="300" value="45">
+  </section>
+
+  <section class="card">
+    <p class="caption">Posledný príkaz</p>
+    <div class="log">
+      <div id="badge" class="badge"><svg viewBox="0 0 24 24"><path d="M13 3h-2v10h2V3zm4.83 2.17-1.42 1.42A6.92 6.92 0 0 1 19 12c0 3.87-3.13 7-7 7A6.995 6.995 0 0 1 7.58 6.58L6.17 5.17A8.932 8.932 0 0 0 3 12a9 9 0 0 0 18 0c0-2.74-1.23-5.18-3.17-6.83z"/></svg></div>
+      <div><div id="logT" class="t">Nič neodoslané</div><div id="logS" class="s">&nbsp;</div></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <details id="setup">
+      <summary class="caption" style="margin:0">Nastavenie pripojenia ▾</summary>
+      <label for="host">MQTT broker host (bez https://)</label>
+      <input id="host" type="text" placeholder="abc123.ala.eu-central-1.emqxsl.com" autocomplete="off">
+      <label for="port">WebSocket TLS port (EMQX 8084, HiveMQ 8884)</label>
+      <input id="port" type="number" inputmode="numeric" placeholder="8084" autocomplete="off">
+      <div class="row">
+        <div><label for="user">Používateľ</label><input id="user" type="text" autocomplete="off"></div>
+        <div><label for="pass">Heslo</label><input id="pass" type="password" autocomplete="off"></div>
+      </div>
+      <label for="topic">Topic prefix (rovnaký ako v menuconfig)</label>
+      <input id="topic" type="text" placeholder="deskhub/7f3a9c" autocomplete="off">
+      <label for="key">Kľúč príkazov (64 hex znakov)</label>
+      <input id="key" type="password" class="mono" autocomplete="off">
+      <div class="row" style="margin-top:12px">
+        <button id="btnGen">Vygeneruj kľúč</button>
+        <button id="btnSave" class="primary">Ulož a pripoj</button>
+      </div>
+      <p class="hint">Nastavenie sa ukladá len v tomto prehliadači (localStorage). PIN sa neukladá nikdy.
+        Správy sú šifrované AES‑256‑GCM kľúčom, ktorý pozná len Desk Hub a táto stránka.</p>
+    </details>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const CFG_KEY = "deskhub-remote";
+let client = null, aesKey = null, cfg = {}, lastId = null;
+
+// The broker's secure WebSocket port. Settings saved before the field existed
+// were for HiveMQ (8884); otherwise EMQX's default.
+const wsPort = () => cfg.port || (/\.hivemq\.cloud$/i.test(cfg.host || "") ? 8884 : 8084);
+
+// ---- crypto: the same envelope as firmware/main/remote.c ---------------------------------
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const hexToBytes = h => Uint8Array.from(h.match(/../g).map(x => parseInt(x, 16)));
+
+async function importKey(hex) {
+  if (!/^[0-9a-fA-F]{64}$/.test(hex)) throw new Error("Kľúč musí mať 64 hex znakov");
+  return crypto.subtle.importKey("raw", hexToBytes(hex), "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+async function seal(aad, obj) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(aad) },
+    aesKey, new TextEncoder().encode(JSON.stringify(obj)));
+  return JSON.stringify({ v: 1, iv: b64(iv), ct: b64(ct) });
+}
+async function unseal(aad, text) {
+  const env = JSON.parse(text);
+  if (env.offline) return { offline: true };
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(env.iv), additionalData: new TextEncoder().encode(aad) },
+    aesKey, unb64(env.ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+const newId = () => [...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, "0")).join("");
+
+// ---- UI ------------------------------------------------------------------------------------------
+function dot(id, cls) { $(id).className = "dot" + (cls ? " " + cls : ""); }
+function setButtons(on) { ["btnPowerPin", "btnPin", "btnPower", "btnCancel"].forEach(b => $(b).disabled = !on); }
+function showLog(title, sub, kind) {
+  $("logT").textContent = title; $("logS").textContent = sub || " ";
+  $("badge").className = "badge" + (kind ? " " + kind : "");
+}
+function showState(s) {
+  if (s.offline) {
+    $("txtHub").textContent = "offline"; dot("dotHub", "bad");
+    ["txtPc", "txtRx", "txtKbd"].forEach(i => $(i).textContent = "?");
+    ["dotPc", "dotRx", "dotKbd"].forEach(i => dot(i));
+    return;
+  }
+  $("txtHub").textContent = "online"; dot("dotHub", "good");
+  $("txtPc").textContent = s.pc ? "zapnuté" : "vypnuté"; dot("dotPc", s.pc ? "good" : "");
+  $("txtRx").textContent = s.rx === true ? "OK" : s.rx === false ? "neodpovedá" : "pripravený";
+  dot("dotRx", s.rx === true ? "good" : s.rx === false ? "bad" : "");
+  $("txtKbd").textContent = { usb: "USB", ble: "Bluetooth", none: "žiadna" }[s.kbd] || "?";
+  dot("dotKbd", s.kbd === "none" ? "" : "good");
+}
+const STAGES = {
+  pressing: ["Zapínam PC", "Stláčam tlačidlo napájania…", "run"],
+  waiting: ["Čakám", null, "run"],
+  typing: ["Píšem PIN", "…", "run"],
+  done: ["Hotovo", null, "ok"],
+  error: ["Chyba", null, "err"],
+};
+function showAck(a) {
+  const st = STAGES[a.stage] || [a.stage, null, ""];
+  let sub = a.msg || st[1] || "";
+  if (a.left != null) sub += ` · ${a.left} s`;
+  showLog(st[0], sub, st[2]);
+}
+
+// ---- MQTT -------------------------------------------------------------------------------------------
+async function connect() {
+  if (client) { client.end(true); client = null; }
+  setButtons(false);
+  try { aesKey = await importKey(cfg.key || ""); } catch (e) { showLog("Nastavenie", e.message, "err"); $("setup").open = true; return; }
+  if (!cfg.host || !cfg.topic) { $("setup").open = true; return; }
+  $("txtBroker").textContent = "Pripájam…"; dot("dotBroker", "warn");
+  client = mqtt.connect(`wss://${cfg.host}:${wsPort()}/mqtt`, {
+    username: cfg.user, password: cfg.pass, clean: true, reconnectPeriod: 5000, connectTimeout: 10000,
+    clientId: "deskhub-web-" + newId(),
+  });
+  client.on("connect", () => {
+    $("txtBroker").textContent = "Pripojené"; dot("dotBroker", "good"); setButtons(true);
+    client.subscribe([`${cfg.topic}/state`, `${cfg.topic}/ack`], { qos: 1 });
+  });
+  client.on("close", () => { $("txtBroker").textContent = "Odpojené"; dot("dotBroker", "bad"); setButtons(false); });
+  client.on("error", e => showLog("Broker", e.message, "err"));
+  client.on("message", async (topic, payload) => {
+    const kind = topic.slice(cfg.topic.length + 1);
+    try {
+      const m = await unseal(kind, payload.toString());
+      if (kind === "state") showState(m);
+      else if (kind === "ack" && (!lastId || m.id === lastId)) showAck(m);
+    } catch { showLog("Správa sa nedá overiť", "Zlý kľúč na stránke alebo v Desk Hube?", "err"); }
+  });
+}
+
+async function send(cmd, extra = {}) {
+  if (!client || !client.connected) return;
+  lastId = newId();
+  const msg = { cmd, id: lastId, ts: Math.floor(Date.now() / 1000), ...extra };
+  client.publish(`${cfg.topic}/cmd`, await seal("cmd", msg), { qos: 1 });
+  showLog("Odoslané", "Čakám na Desk Hub…", "run");
+}
+function takePin() {
+  const pin = $("pin").value;
+  if (!pin) { showLog("Chýba PIN", "Zadaj PIN", "err"); $("pin").focus(); return null; }
+  $("pin").value = "";   // never kept
+  return pin;
+}
+const opts = () => ({ enter: $("enter").checked, delay: Math.max(5, Math.min(300, +$("delay").value || 45)) });
+
+$("btnPowerPin").onclick = () => { const pin = takePin(); if (pin) send("power_pin", { pin, ...opts() }); };
+$("btnPin").onclick = () => { const pin = takePin(); if (pin) send("pin", { pin, enter: $("enter").checked }); };
+$("btnPower").onclick = () => send("power");
+$("btnCancel").onclick = () => send("cancel");
+$("btnGen").onclick = () => {
+  $("key").type = "text";
+  $("key").value = [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, "0")).join("");
+};
+$("btnSave").onclick = () => {
+  cfg = { host: $("host").value.trim().replace(/^\w+:\/\//, "").replace(/[:/].*$/, ""),
+          port: parseInt($("port").value, 10) || 0, user: $("user").value,
+          pass: $("pass").value, topic: $("topic").value.trim().replace(/\/+$/, ""), key: $("key").value.trim(),
+          delay: $("delay").value };
+  localStorage.setItem(CFG_KEY, JSON.stringify(cfg));
+  $("key").type = "password"; $("setup").open = false;
+  connect();
+};
+
+(function init() {
+  if (!window.isSecureContext || !crypto.subtle) {
+    showLog("Nezabezpečená stránka", "Otvor cez https:// (napr. GitHub Pages) alebo ako lokálny súbor", "err");
+    return;
+  }
+  try { cfg = JSON.parse(localStorage.getItem(CFG_KEY) || "{}"); } catch { cfg = {}; }
+  for (const k of ["host", "port", "user", "pass", "topic", "key"]) if (cfg[k]) $(k).value = cfg[k];
+  if (cfg.delay) $("delay").value = cfg.delay;
+  $("delay").onchange = () => { cfg.delay = $("delay").value; localStorage.setItem(CFG_KEY, JSON.stringify(cfg)); };
+  connect();
+  // A phone drops the connection while the app is in the background: reconnect on return.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && client && !client.connected) client.reconnect();
+  });
+  // Offline copy and "install as app"; only over https (or localhost).
+  if ("serviceWorker" in navigator && location.protocol !== "file:") {
+    navigator.serviceWorker.register("sw.js").catch(e => console.warn("service worker:", e));
+  }
+})();
+</script>
+</body>
+</html>
